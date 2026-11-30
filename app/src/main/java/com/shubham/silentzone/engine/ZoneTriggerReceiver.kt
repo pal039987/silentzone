@@ -32,9 +32,17 @@ class ZoneTriggerReceiver : BroadcastReceiver() {
                 }
             }
         } else {
-            // Evaluation runs on a background thread; goAsync keeps this process alive until it is done
             val pending = goAsync()
-            ZoneEvaluatorEngine.evaluateNow(appCtx) { pending?.finish() }
+            ZoneEvaluatorEngine.evaluateNow(appCtx) {
+                val repo = com.shubham.silentzone.data.ZoneRepository(appCtx)
+                if (!repo.getStatus().isMutedByApp && repo.getRules().any { it.isEnabled }) {
+                    Handler(Looper.getMainLooper()).postDelayed({
+                        ZoneEvaluatorEngine.evaluateNow(appCtx) { pending?.finish() }
+                    }, 2500L)
+                } else {
+                    pending?.finish()
+                }
+            }
         }
     }
 }

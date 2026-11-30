@@ -95,6 +95,7 @@ object ZoneEvaluatorEngine {
 
                     override fun onAvailable(network: Network) {
                         evalHandler.postDelayed({ evaluateNow(appCtx) }, 500L)
+                        evalHandler.postDelayed({ evaluateNow(appCtx) }, 2500L)
                     }
 
                     override fun onCapabilitiesChanged(network: Network, caps: NetworkCapabilities) {
@@ -264,6 +265,19 @@ object ZoneEvaluatorEngine {
         val currentStatus = repo.getStatus()
         val needsLocation = rules.any { it.isLocationTriggerActive() }
         val snapshot = RadioFingerprintScanner.captureCurrentEnvironment(context, includeLocation = needsLocation)
+        if (needsLocation && snapshot.isSystemLocationEnabled) {
+            val prefs = context.getSharedPreferences("silentzone_loc_prefs", Context.MODE_PRIVATE)
+            val lastFreshAt = prefs.getLong("last_fresh_loc_at", 0L)
+            val nowMs = System.currentTimeMillis()
+            if (snapshot.latitude == null || nowMs - lastFreshAt >= 25_000L) {
+                prefs.edit().putLong("last_fresh_loc_at", nowMs).apply()
+                uiHandler.post {
+                    RadioFingerprintScanner.requestFreshLocationAsync(context) { coords ->
+                        if (coords != null) evaluateNow(context)
+                    }
+                }
+            }
+        }
         val now = System.currentTimeMillis()
 
         val matchedRule = rules.firstOrNull { rule -> matchesRule(rule, snapshot) }
@@ -341,26 +355,35 @@ object ZoneEvaluatorEngine {
             }
 
             if (activeRule.isWifiTriggerActive()) {
-                // "Gone" = Wi-Fi off, OR connected to a different (recognisable) network.
-                // Connected but router signature not readable yet = still waking up -> not gone.
+                val wifiMgr = context.applicationContext.getSystemService(Context.WIFI_SERVICE) as android.net.wifi.WifiManager
+                val isWifiRadioEnabled = runCatching { wifiMgr.isWifiEnabled }.getOrDefault(true)
                 val wifiGone = !snapshot.isWifiConnected ||
                         (!snapshot.wifiNetworkSignature.isNullOrBlank() && !matchesWifiOnly(activeRule, snapshot))
-                if (wifiGone) {
-                    if (repo.getWifiLostSince() == 0L) repo.setWifiLostSince(now)
-                } else {
+                if (!isWifiRadioEnabled) {
                     repo.setWifiLostSince(0L)
+                    exits.add(true)
+                } else {
+                    if (wifiGone) {
+                        if (repo.getWifiLostSince() == 0L) repo.setWifiLostSince(now)
+                    } else {
+                        repo.setWifiLostSince(0L)
+                    }
+                    val lostFor = repo.getWifiLostSince().let { if (it == 0L) 0L else now - it }
+                    val grace = if (isScreenOn) 0L else SCREEN_OFF_EXIT_GRACE_MS
+                    exits.add(wifiGone && lostFor >= grace)
                 }
-                val lostFor = repo.getWifiLostSince().let { if (it == 0L) 0L else now - it }
-                val grace = if (isScreenOn) 0L else SCREEN_OFF_EXIT_GRACE_MS
-                exits.add(wifiGone && lostFor >= grace)
             }
 
             if (activeRule.isLocationTriggerActive()) {
-                exits.add(
-                    activeRule.latitude != null && activeRule.longitude != null &&
-                            snapshot.latitude != null && snapshot.longitude != null &&
-                            !matchesLocationOnly(activeRule, snapshot)
-                )
+                if (!snapshot.isSystemLocationEnabled) {
+                    exits.add(true)
+                } else {
+                    exits.add(
+                        activeRule.latitude != null && activeRule.longitude != null &&
+                                snapshot.latitude != null && snapshot.longitude != null &&
+                                !matchesLocationOnly(activeRule, snapshot)
+                    )
+                }
             }
 
             val keepLocked = exits.isNotEmpty() && !exits.all { it }

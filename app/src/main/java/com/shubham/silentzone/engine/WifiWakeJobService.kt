@@ -34,7 +34,7 @@ class WifiWakeJobService : JobService() {
             val component = ComponentName(context, WifiWakeJobService::class.java)
             val jobInfo = JobInfo.Builder(JOB_ID, component)
                 .setRequiredNetworkType(JobInfo.NETWORK_TYPE_UNMETERED)
-                .setMinimumLatency(RERUN_DELAY_MS)
+                .setMinimumLatency(if (force) RERUN_DELAY_MS else 0L)
                 .setPersisted(true)
                 .build()
             runCatching { scheduler.schedule(jobInfo) }
