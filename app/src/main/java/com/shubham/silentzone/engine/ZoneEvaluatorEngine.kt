@@ -264,10 +264,16 @@ object ZoneEvaluatorEngine {
         val currentStatus = repo.getStatus()
         val needsLocation = rules.any { it.isLocationTriggerActive() }
         val snapshot = RadioFingerprintScanner.captureCurrentEnvironment(context, includeLocation = needsLocation)
-        if (needsLocation && snapshot.isSystemLocationEnabled && snapshot.latitude == null) {
-            uiHandler.post {
-                RadioFingerprintScanner.captureFreshEnvironmentAsync(context) {
-                    evaluateNow(context)
+        if (needsLocation && snapshot.isSystemLocationEnabled) {
+            val prefs = context.getSharedPreferences("silentzone_loc_prefs", Context.MODE_PRIVATE)
+            val lastFreshAt = prefs.getLong("last_fresh_loc_at", 0L)
+            val nowMs = System.currentTimeMillis()
+            if (snapshot.latitude == null || nowMs - lastFreshAt >= 25_000L) {
+                prefs.edit().putLong("last_fresh_loc_at", nowMs).apply()
+                uiHandler.post {
+                    RadioFingerprintScanner.captureFreshEnvironmentAsync(context) {
+                        evaluateNow(context)
+                    }
                 }
             }
         }

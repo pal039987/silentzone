@@ -35,7 +35,12 @@ class ZoneGuardService : Service() {
 
         private fun isZoneCurrentlyActive(context: Context): Boolean {
             val repo = ZoneRepository(context)
-            return repo.getStatus().isMutedByApp && repo.getRules().any { it.isEnabled }
+            val enabledRules = repo.getRules().filter { it.isEnabled }
+            if (enabledRules.isEmpty()) return false
+            // Keep foreground guard alive whenever muted OR whenever any enabled zone watches Wi-Fi/Location
+            // so Realme/Android 16 never freezes the process before auto-start or auto-stop!
+            return repo.getStatus().isMutedByApp ||
+                    enabledRules.any { it.isWifiTriggerActive() || it.isLocationTriggerActive() }
         }
 
         fun syncServiceState(context: Context) {
@@ -104,7 +109,7 @@ class ZoneGuardService : Service() {
     private val periodicCheck = object : Runnable {
         override fun run() {
             evaluateAndRefresh()
-            handler.postDelayed(this, 60_000L)
+            handler.postDelayed(this, 30_000L)
         }
     }
 
@@ -140,7 +145,7 @@ class ZoneGuardService : Service() {
         registerScreenReceiver()
         // Live Wi-Fi callback inside this always-alive process
         ZoneEvaluatorEngine.registerWifiWatcher(applicationContext)
-        handler.postDelayed(periodicCheck, 60_000L)
+        handler.postDelayed(periodicCheck, 30_000L)
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
