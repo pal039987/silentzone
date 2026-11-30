@@ -35,7 +35,17 @@ class ZoneGuardService : Service() {
 
         private fun isZoneCurrentlyActive(context: Context): Boolean {
             val repo = ZoneRepository(context)
-            return repo.getStatus().isMutedByApp && repo.getRules().any { it.isEnabled }
+            val enabledRules = repo.getRules().filter { it.isEnabled }
+            if (enabledRules.isEmpty()) return false
+            if (repo.getStatus().isMutedByApp) return true
+
+            val wifiMgr = context.applicationContext.getSystemService(Context.WIFI_SERVICE) as android.net.wifi.WifiManager
+            val isWifiOn = runCatching { wifiMgr.isWifiEnabled }.getOrDefault(false)
+            val isLocOn = com.shubham.silentzone.util.RadioFingerprintScanner.isLocationEnabled(context)
+
+            val needsLiveWifi = enabledRules.any { it.isWifiTriggerActive() } && isWifiOn
+            val needsLiveLoc = enabledRules.any { it.isLocationTriggerActive() } && isLocOn
+            return needsLiveWifi || needsLiveLoc
         }
 
         fun syncServiceState(context: Context) {
