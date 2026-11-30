@@ -497,15 +497,24 @@ object ZoneEvaluatorEngine {
 
             when (profile) {
                 SilenceProfile.TOTAL_SILENT -> {
+                    fun forceSilentBell() {
+                        runCatching {
+                            audioManager.ringerMode = AudioManager.RINGER_MODE_SILENT
+                            if (audioManager.ringerMode != AudioManager.RINGER_MODE_SILENT) {
+                                audioManager.adjustStreamVolume(AudioManager.STREAM_RING, AudioManager.ADJUST_MUTE, 0)
+                                audioManager.adjustStreamVolume(AudioManager.STREAM_NOTIFICATION, AudioManager.ADJUST_MUTE, 0)
+                                audioManager.ringerMode = AudioManager.RINGER_MODE_SILENT
+                            }
+                        }
+                    }
+
                     // OS-owned AutomaticZenRule (Android auto-restores Normal Ring if the app is uninstalled).
                     // Policy = ring/notification silent, media + alarms still audible.
                     setOsOwnedDndState(context, notifManager, true, zoneName)
-                    if (audioManager.ringerMode != AudioManager.RINGER_MODE_SILENT) { audioManager.ringerMode = AudioManager.RINGER_MODE_SILENT }
-                    audioHandler.postDelayed({
-                        runCatching {
-                            setOsOwnedDndState(context, notifManager, true, zoneName)
-                        }
-                    }, 200L)
+                    forceSilentBell()
+                    // Re-apply slashed Silent bell after ColorOS/Realme finishes ZenRule transition
+                    audioHandler.postDelayed({ forceSilentBell() }, 350L)
+                    audioHandler.postDelayed({ forceSilentBell() }, 900L)
                 }
                 SilenceProfile.VIBRATE_ONLY -> {
                     // Make sure a previous Total-Silent rule is switched off, otherwise it would keep DND on
