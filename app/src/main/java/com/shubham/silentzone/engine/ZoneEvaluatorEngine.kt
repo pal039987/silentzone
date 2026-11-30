@@ -264,23 +264,24 @@ object ZoneEvaluatorEngine {
         val rules = repo.getRules().filter { it.isEnabled }
         val currentStatus = repo.getStatus()
         val needsLocation = rules.any { it.isLocationTriggerActive() }
-        val snapshot = RadioFingerprintScanner.captureCurrentEnvironment(context, includeLocation = needsLocation)
+        var snapshot = RadioFingerprintScanner.captureCurrentEnvironment(context, includeLocation = needsLocation)
+        val now = System.currentTimeMillis()
+        var matchedRule = rules.firstOrNull { rule -> matchesRule(rule, snapshot) }
+
         if (needsLocation && snapshot.isSystemLocationEnabled) {
             val prefs = context.getSharedPreferences("silentzone_loc_prefs", Context.MODE_PRIVATE)
             val lastFreshAt = prefs.getLong("last_fresh_loc_at", 0L)
-            val nowMs = System.currentTimeMillis()
-            if (snapshot.latitude == null || nowMs - lastFreshAt >= 25_000L) {
-                prefs.edit().putLong("last_fresh_loc_at", nowMs).apply()
-                uiHandler.post {
-                    RadioFingerprintScanner.requestFreshLocationAsync(context) { coords ->
-                        if (coords != null) evaluateNow(context)
-                    }
+            val shouldFetchFresh = (matchedRule == null && (snapshot.latitude == null || now - lastFreshAt >= 25_000L)) ||
+                    (currentStatus.isMutedByApp && now - lastFreshAt >= 25_000L)
+            if (shouldFetchFresh) {
+                prefs.edit().putLong("last_fresh_loc_at", now).apply()
+                val freshCoords = RadioFingerprintScanner.requestFreshLocationBlocking(context, 4_500L)
+                if (freshCoords != null) {
+                    snapshot = snapshot.copy(latitude = freshCoords.first, longitude = freshCoords.second)
+                    matchedRule = rules.firstOrNull { rule -> matchesRule(rule, snapshot) }
                 }
             }
         }
-        val now = System.currentTimeMillis()
-
-        val matchedRule = rules.firstOrNull { rule -> matchesRule(rule, snapshot) }
 
         val audioManager = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
         val notifManager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
@@ -640,7 +641,8 @@ object ZoneEvaluatorEngine {
             }
         }
 
-        val twoMinsFromNow = System.currentTimeMillis() + 2 * 60 * 1000L
+        val hasLocationRule = rules.any { it.isLocationTriggerActive() }
+        val twoMinsFromNow = System.currentTimeMillis() + (if (hasLocationRule) 45_000L else 2 * 60 * 1000L)
         val triggerAt = if (earliestNextMillis != null && earliestNextMillis < twoMinsFromNow) earliestNextMillis else twoMinsFromNow
         runCatching {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && alarmManager.canScheduleExactAlarms()) {

@@ -36,6 +36,15 @@ data class RadioSnapshot(
 
 object RadioFingerprintScanner {
 
+    @Volatile
+    private var lastFreshCoords: Triple<Double, Double, Long>? = null
+
+    fun recordFreshLocation(location: Location?) {
+        if (location != null) {
+            lastFreshCoords = Triple(location.latitude, location.longitude, System.currentTimeMillis())
+        }
+    }
+
     fun isLocationEnabled(context: Context): Boolean {
         val lm = context.getSystemService(Context.LOCATION_SERVICE) as LocationManager
         return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
@@ -92,7 +101,13 @@ object RadioFingerprintScanner {
                     }
                 }
             }
-            best?.let { Pair(it.latitude, it.longitude) }
+            val mem = lastFreshCoords
+            val memValid = mem != null && (now - mem.third) <= maxAgeMs
+            when {
+                memValid && (best == null || mem!!.third >= best.time) -> Pair(mem!!.first, mem.second)
+                best != null -> Pair(best.latitude, best.longitude)
+                else -> null
+            }
         }.getOrNull()
     }
 
@@ -155,6 +170,55 @@ object RadioFingerprintScanner {
     }
 
     @Suppress("DEPRECATION")
+    fun requestFreshLocationBlocking(context: Context, timeoutMs: Long = 4_500L): Pair<Double, Double>? {
+        val hasFine = ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
+        val hasCoarse = ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED
+        if ((!hasFine && !hasCoarse) || !isLocationEnabled(context)) return null
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return getBestLastKnownLocation(context)
+
+        val lm = context.getSystemService(Context.LOCATION_SERVICE) as LocationManager
+        val providers = buildList {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
+                runCatching { lm.isProviderEnabled(LocationManager.FUSED_PROVIDER) }.getOrDefault(false)
+            ) add(LocationManager.FUSED_PROVIDER)
+            if (runCatching { lm.isProviderEnabled(LocationManager.NETWORK_PROVIDER) }.getOrDefault(false)) {
+                add(LocationManager.NETWORK_PROVIDER)
+            }
+            if (runCatching { lm.isProviderEnabled(LocationManager.GPS_PROVIDER) }.getOrDefault(false)) {
+                add(LocationManager.GPS_PROVIDER)
+            }
+        }
+        if (providers.isEmpty()) return getBestLastKnownLocation(context)
+
+        val deadline = System.currentTimeMillis() + timeoutMs
+        for (provider in providers) {
+            val remaining = deadline - System.currentTimeMillis()
+            if (remaining < 400L) break
+            val latch = java.util.concurrent.CountDownLatch(1)
+            val cancelSignal = android.os.CancellationSignal()
+            var result: Pair<Double, Double>? = null
+            val started = runCatching {
+                lm.getCurrentLocation(provider, cancelSignal, ContextCompat.getMainExecutor(context)) { loc ->
+                    if (loc != null) {
+                        recordFreshLocation(loc)
+                        result = Pair(loc.latitude, loc.longitude)
+                    }
+                    latch.countDown()
+                }
+                true
+            }.getOrDefault(false)
+            if (started) {
+                val finished = runCatching {
+                    latch.await(remaining, java.util.concurrent.TimeUnit.MILLISECONDS)
+                }.getOrDefault(false)
+                if (!finished) runCatching { cancelSignal.cancel() }
+                if (result != null) return result
+            }
+        }
+        return getBestLastKnownLocation(context)
+    }
+
+    @Suppress("DEPRECATION")
     private fun resolveFreshCoords(context: Context, callback: (Pair<Double, Double>?) -> Unit) {
         val hasFine = ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
         val hasCoarse = ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED
@@ -173,6 +237,7 @@ object RadioFingerprintScanner {
                     else -> LocationManager.GPS_PROVIDER
                 }
                 lm.getCurrentLocation(provider, null, ContextCompat.getMainExecutor(context)) { loc ->
+                    recordFreshLocation(loc)
                     val coords = loc?.let { Pair(it.latitude, it.longitude) } ?: getBestLastKnownLocation(context)
                     callback(coords)
                 }

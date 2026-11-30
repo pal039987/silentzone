@@ -14,6 +14,7 @@ import com.shubham.silentzone.data.ZoneRepository
 object WakeTriggerRegistrar {
 
     private const val PROXIMITY_ACTION = "com.shubham.silentzone.ACTION_PROXIMITY_ALERT"
+    private const val PASSIVE_LOCATION_ACTION = "com.shubham.silentzone.ACTION_PASSIVE_LOCATION"
 
     @SuppressLint("MissingPermission")
     fun syncOsWakeTriggers(context: Context) {
@@ -43,7 +44,7 @@ object WakeTriggerRegistrar {
         val bootCount = runCatching {
             Settings.Global.getInt(context.contentResolver, Settings.Global.BOOT_COUNT, 0)
         }.getOrDefault(0)
-        val signature = "boot=$bootCount;" + locRules.joinToString("|") {
+        val signature = "v6.1;boot=$bootCount;" + locRules.joinToString("|") {
             "${it.id}:${it.latitude}:${it.longitude}:${it.radiusMeters}"
         }
         val prefs = context.getSharedPreferences("silentzone_wake_prefs", Context.MODE_PRIVATE)
@@ -73,6 +74,26 @@ object WakeTriggerRegistrar {
             }
         }
 
+        // 3. Zero-battery OS Passive Location wake (delivers fresh Location directly to killed receiver)
+        val oldPassivePi = buildLocationPendingIntent(context, PASSIVE_LOCATION_ACTION, 8099, PendingIntent.FLAG_NO_CREATE)
+        if (oldPassivePi != null) {
+            runCatching { lm.removeUpdates(oldPassivePi) }
+            oldPassivePi.cancel()
+        }
+        if (locRules.isNotEmpty()) {
+            val passivePi = buildLocationPendingIntent(context, PASSIVE_LOCATION_ACTION, 8099, PendingIntent.FLAG_UPDATE_CURRENT)
+            if (passivePi != null) {
+                runCatching {
+                    lm.requestLocationUpdates(
+                        LocationManager.PASSIVE_PROVIDER,
+                        15_000L,
+                        0f,
+                        passivePi
+                    )
+                }
+            }
+        }
+
         prefs.edit().putString("proximity_sig", signature).apply()
     }
 
@@ -80,15 +101,27 @@ object WakeTriggerRegistrar {
         context: Context,
         requestCode: Int,
         extraFlag: Int
+    ): PendingIntent? = buildLocationPendingIntent(context, PROXIMITY_ACTION, requestCode, extraFlag)
+
+    private fun buildLocationPendingIntent(
+        context: Context,
+        actionName: String,
+        requestCode: Int,
+        extraFlag: Int
     ): PendingIntent? {
         val intent = Intent(context, ZoneTriggerReceiver::class.java).apply {
-            action = PROXIMITY_ACTION
+            action = actionName
+        }
+        val mutability = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.S) {
+            PendingIntent.FLAG_MUTABLE
+        } else {
+            0
         }
         return PendingIntent.getBroadcast(
             context,
             requestCode,
             intent,
-            extraFlag or PendingIntent.FLAG_IMMUTABLE
+            extraFlag or mutability
         )
     }
 }

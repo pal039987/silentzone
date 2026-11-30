@@ -67,6 +67,7 @@
                 <action android:name="android.intent.action.PHONE_STATE" />
                 <action android:name="com.shubham.silentzone.ACTION_EVALUATE_ZONES" />
                 <action android:name="com.shubham.silentzone.ACTION_PROXIMITY_ALERT" />
+                <action android:name="com.shubham.silentzone.ACTION_PASSIVE_LOCATION" />
             </intent-filter>
         </receiver>
 

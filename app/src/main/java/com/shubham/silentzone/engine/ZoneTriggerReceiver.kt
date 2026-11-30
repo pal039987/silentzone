@@ -32,10 +32,24 @@ class ZoneTriggerReceiver : BroadcastReceiver() {
                 }
             }
         } else {
+            val deliveredLoc = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU) {
+                intent.getParcelableExtra(android.location.LocationManager.KEY_LOCATION_CHANGED, android.location.Location::class.java)
+            } else {
+                @Suppress("DEPRECATION")
+                intent.getParcelableExtra(android.location.LocationManager.KEY_LOCATION_CHANGED) as? android.location.Location
+            }
+            if (deliveredLoc != null) {
+                com.shubham.silentzone.util.RadioFingerprintScanner.recordFreshLocation(deliveredLoc)
+            }
+            val isLocationBroadcast = action == "com.shubham.silentzone.ACTION_PROXIMITY_ALERT" ||
+                    action == "com.shubham.silentzone.ACTION_PASSIVE_LOCATION"
             val pending = goAsync()
             ZoneEvaluatorEngine.evaluateNow(appCtx) {
                 val repo = com.shubham.silentzone.data.ZoneRepository(appCtx)
-                if (!repo.getStatus().isMutedByApp && repo.getRules().any { it.isEnabled }) {
+                val shouldRetryWifi = !isLocationBroadcast &&
+                        !repo.getStatus().isMutedByApp &&
+                        repo.getRules().any { it.isEnabled && it.isWifiTriggerActive() }
+                if (shouldRetryWifi) {
                     Handler(Looper.getMainLooper()).postDelayed({
                         ZoneEvaluatorEngine.evaluateNow(appCtx) { pending?.finish() }
                     }, 2500L)
