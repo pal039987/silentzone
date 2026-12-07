@@ -500,24 +500,27 @@ object ZoneEvaluatorEngine {
 
             when (profile) {
                 SilenceProfile.TOTAL_SILENT -> {
-                    fun forceSilentBell() {
+                    // Turn off any active SilentZone AutomaticZenRule so ColorOS/Realme does not
+                    // override the Quick Settings bell tile with DND + red Ring icon.
+                    setOsOwnedDndState(context, notifManager, false, zoneName)
+
+                    fun applySlashedSilent() {
                         runCatching {
-                            audioManager.ringerMode = AudioManager.RINGER_MODE_SILENT
                             if (audioManager.ringerMode != AudioManager.RINGER_MODE_SILENT) {
-                                audioManager.adjustStreamVolume(AudioManager.STREAM_RING, AudioManager.ADJUST_MUTE, 0)
-                                audioManager.adjustStreamVolume(AudioManager.STREAM_NOTIFICATION, AudioManager.ADJUST_MUTE, 0)
+                                audioManager.setStreamVolume(AudioManager.STREAM_RING, 0, 0)
+                                audioManager.setStreamVolume(AudioManager.STREAM_NOTIFICATION, 0, 0)
                                 audioManager.ringerMode = AudioManager.RINGER_MODE_SILENT
+                                if (audioManager.ringerMode != AudioManager.RINGER_MODE_SILENT) {
+                                    audioManager.ringerMode = AudioManager.RINGER_MODE_VIBRATE
+                                    audioManager.ringerMode = AudioManager.RINGER_MODE_SILENT
+                                }
                             }
                         }
                     }
 
-                    // OS-owned AutomaticZenRule (Android auto-restores Normal Ring if the app is uninstalled).
-                    // Policy = ring/notification silent, media + alarms still audible.
-                    setOsOwnedDndState(context, notifManager, true, zoneName)
-                    forceSilentBell()
-                    // Re-apply slashed Silent bell after ColorOS/Realme finishes ZenRule transition
-                    audioHandler.postDelayed({ forceSilentBell() }, 350L)
-                    audioHandler.postDelayed({ forceSilentBell() }, 900L)
+                    applySlashedSilent()
+                    audioHandler.postDelayed({ applySlashedSilent() }, 250L)
+                    audioHandler.postDelayed({ applySlashedSilent() }, 700L)
                 }
                 SilenceProfile.VIBRATE_ONLY -> {
                     // Make sure a previous Total-Silent rule is switched off, otherwise it would keep DND on
@@ -574,6 +577,11 @@ object ZoneEvaluatorEngine {
                     if (currentVol == 0) {
                         val maxVol = audioManager.getStreamMaxVolume(AudioManager.STREAM_RING)
                         audioManager.setStreamVolume(AudioManager.STREAM_RING, (maxVol * 0.7).toInt().coerceAtLeast(1), 0)
+                    }
+                    val currentNotifVol = audioManager.getStreamVolume(AudioManager.STREAM_NOTIFICATION)
+                    if (currentNotifVol == 0) {
+                        val maxNotifVol = audioManager.getStreamMaxVolume(AudioManager.STREAM_NOTIFICATION)
+                        audioManager.setStreamVolume(AudioManager.STREAM_NOTIFICATION, (maxNotifVol * 0.7).toInt().coerceAtLeast(1), 0)
                     }
                 }
             }, 300L)
@@ -660,17 +668,11 @@ object ZoneEvaluatorEngine {
             }
         }
 
-        // 1. Dedicated OS AlarmClock for exact Time start/end (never deferred/throttled by Realme/ColorOS)
+        // 1. Dedicated exact AllowWhileIdle alarm for Time start/end (no status bar alarm icon)
         if (earliestNextMillis != null) {
             runCatching {
-                val showPi = PendingIntent.getActivity(
-                    context,
-                    4043,
-                    Intent(context, com.shubham.silentzone.MainActivity::class.java),
-                    PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-                )
                 if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S || alarmManager.canScheduleExactAlarms()) {
-                    alarmManager.setAlarmClock(AlarmManager.AlarmClockInfo(earliestNextMillis, showPi), timePi)
+                    alarmManager.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, earliestNextMillis, timePi)
                 } else {
                     alarmManager.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, earliestNextMillis, timePi)
                 }
@@ -679,16 +681,16 @@ object ZoneEvaluatorEngine {
             runCatching { alarmManager.cancel(timePi) }
         }
 
-        // 2. Separate standby heartbeat only for Location (45s) / Wi-Fi (2m) rules
+        // 2. Separate standby heartbeat using regular setExact (does not burn AllowWhileIdle throttle quota)
         val hasLocationRule = rules.any { it.isLocationTriggerActive() }
         val hasWifiRule = rules.any { it.isWifiTriggerActive() }
         runCatching {
             if (hasLocationRule || hasWifiRule) {
                 val triggerAt = System.currentTimeMillis() + (if (hasLocationRule) 45_000L else 2 * 60 * 1000L)
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && alarmManager.canScheduleExactAlarms()) {
-                    alarmManager.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerAt, pi)
+                if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S || alarmManager.canScheduleExactAlarms()) {
+                    alarmManager.setExact(AlarmManager.RTC_WAKEUP, triggerAt, pi)
                 } else {
-                    alarmManager.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerAt, pi)
+                    alarmManager.set(AlarmManager.RTC_WAKEUP, triggerAt, pi)
                 }
             } else {
                 alarmManager.cancel(pi)
