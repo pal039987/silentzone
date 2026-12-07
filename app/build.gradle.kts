@@ -12,8 +12,8 @@ android {
         applicationId = "com.shubham.silentzone"
         minSdk = 26
         targetSdk = 35
-        versionCode = 42
-        versionName = "6.2"
+        versionCode = 43
+        versionName = "6.3"
     }
 
     signingConfigs {

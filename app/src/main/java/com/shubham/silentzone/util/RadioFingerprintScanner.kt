@@ -41,7 +41,20 @@ object RadioFingerprintScanner {
 
     fun recordFreshLocation(location: Location?) {
         if (location != null) {
-            lastFreshCoords = Triple(location.latitude, location.longitude, System.currentTimeMillis())
+            val now = System.currentTimeMillis()
+            val fixAgeMs = now - location.time
+            if (fixAgeMs <= 30_000L) {
+                lastFreshCoords = Triple(location.latitude, location.longitude, now)
+            }
+        }
+    }
+
+    fun getFreshCachedLocation(maxAgeMs: Long = 10_000L): Pair<Double, Double>? {
+        val mem = lastFreshCoords ?: return null
+        return if (System.currentTimeMillis() - mem.third <= maxAgeMs) {
+            Pair(mem.first, mem.second)
+        } else {
+            null
         }
     }
 
@@ -199,7 +212,7 @@ object RadioFingerprintScanner {
             var result: Pair<Double, Double>? = null
             val started = runCatching {
                 lm.getCurrentLocation(provider, cancelSignal, ContextCompat.getMainExecutor(context)) { loc ->
-                    if (loc != null) {
+                    if (loc != null && (System.currentTimeMillis() - loc.time) <= 30_000L) {
                         recordFreshLocation(loc)
                         result = Pair(loc.latitude, loc.longitude)
                     }
@@ -215,7 +228,7 @@ object RadioFingerprintScanner {
                 if (result != null) return result
             }
         }
-        return getBestLastKnownLocation(context)
+        return getBestLastKnownLocation(context, maxAgeMs = 20_000L)
     }
 
     @Suppress("DEPRECATION")

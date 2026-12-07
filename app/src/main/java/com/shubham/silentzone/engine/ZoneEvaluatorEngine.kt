@@ -266,22 +266,26 @@ object ZoneEvaluatorEngine {
         val needsLocation = rules.any { it.isLocationTriggerActive() }
         var snapshot = RadioFingerprintScanner.captureCurrentEnvironment(context, includeLocation = needsLocation)
         val now = System.currentTimeMillis()
-        var matchedRule = rules.firstOrNull { rule -> matchesRule(rule, snapshot) }
 
-        if (needsLocation && snapshot.isSystemLocationEnabled) {
+        val nonLocationMatched = rules.any { rule ->
+            (rule.isWifiTriggerActive() && matchesWifiOnly(rule, snapshot)) ||
+                    (rule.isTimeTriggerActive() && matchesTimeWindow(rule))
+        }
+
+        if (needsLocation && snapshot.isSystemLocationEnabled && !nonLocationMatched) {
             val prefs = context.getSharedPreferences("silentzone_loc_prefs", Context.MODE_PRIVATE)
             val lastFreshAt = prefs.getLong("last_fresh_loc_at", 0L)
-            val shouldFetchFresh = (matchedRule == null && (snapshot.latitude == null || now - lastFreshAt >= 25_000L)) ||
-                    (currentStatus.isMutedByApp && now - lastFreshAt >= 25_000L)
-            if (shouldFetchFresh) {
+            val veryFresh = RadioFingerprintScanner.getFreshCachedLocation(10_000L)
+            if (veryFresh != null) {
+                snapshot = snapshot.copy(latitude = veryFresh.first, longitude = veryFresh.second)
+            } else if (!currentStatus.isMutedByApp || now - lastFreshAt >= 25_000L) {
                 prefs.edit().putLong("last_fresh_loc_at", now).apply()
                 val freshCoords = RadioFingerprintScanner.requestFreshLocationBlocking(context, 4_500L)
-                if (freshCoords != null) {
-                    snapshot = snapshot.copy(latitude = freshCoords.first, longitude = freshCoords.second)
-                    matchedRule = rules.firstOrNull { rule -> matchesRule(rule, snapshot) }
-                }
+                snapshot = snapshot.copy(latitude = freshCoords?.first, longitude = freshCoords?.second)
             }
         }
+
+        val matchedRule = rules.firstOrNull { rule -> matchesRule(rule, snapshot) }
 
         val audioManager = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
         val notifManager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
@@ -451,9 +455,8 @@ object ZoneEvaluatorEngine {
 
     private fun matchesLocationOnly(rule: SilentZoneRule, snapshot: RadioSnapshot): Boolean {
         if (!snapshot.isSystemLocationEnabled) return false
-        if (rule.latitude != null && rule.longitude != null &&
-            snapshot.latitude != null && snapshot.longitude != null
-        ) {
+        if (rule.latitude != null && rule.longitude != null) {
+            if (snapshot.latitude == null || snapshot.longitude == null) return false
             val results = FloatArray(1)
             android.location.Location.distanceBetween(
                 rule.latitude, rule.longitude,
@@ -626,8 +629,15 @@ object ZoneEvaluatorEngine {
             intent,
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
+        val timePi = PendingIntent.getBroadcast(
+            context,
+            4042,
+            intent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
         if (rules.isEmpty()) {
             runCatching { alarmManager.cancel(pi) }
+            runCatching { alarmManager.cancel(timePi) }
             return
         }
 
@@ -640,7 +650,7 @@ object ZoneEvaluatorEngine {
                 val candidate = Calendar.getInstance().apply {
                     set(Calendar.HOUR_OF_DAY, h)
                     set(Calendar.MINUTE, m)
-                    set(Calendar.SECOND, 2)
+                    set(Calendar.SECOND, 1)
                     set(Calendar.MILLISECOND, 0)
                     if (timeInMillis <= now.timeInMillis) add(Calendar.DAY_OF_YEAR, 1)
                 }
@@ -650,14 +660,38 @@ object ZoneEvaluatorEngine {
             }
         }
 
+        // 1. Dedicated OS AlarmClock for exact Time start/end (never deferred/throttled by Realme/ColorOS)
+        if (earliestNextMillis != null) {
+            runCatching {
+                val showPi = PendingIntent.getActivity(
+                    context,
+                    4043,
+                    Intent(context, com.shubham.silentzone.MainActivity::class.java),
+                    PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+                )
+                if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S || alarmManager.canScheduleExactAlarms()) {
+                    alarmManager.setAlarmClock(AlarmManager.AlarmClockInfo(earliestNextMillis, showPi), timePi)
+                } else {
+                    alarmManager.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, earliestNextMillis, timePi)
+                }
+            }
+        } else {
+            runCatching { alarmManager.cancel(timePi) }
+        }
+
+        // 2. Separate standby heartbeat only for Location (45s) / Wi-Fi (2m) rules
         val hasLocationRule = rules.any { it.isLocationTriggerActive() }
-        val twoMinsFromNow = System.currentTimeMillis() + (if (hasLocationRule) 45_000L else 2 * 60 * 1000L)
-        val triggerAt = if (earliestNextMillis != null && earliestNextMillis < twoMinsFromNow) earliestNextMillis else twoMinsFromNow
+        val hasWifiRule = rules.any { it.isWifiTriggerActive() }
         runCatching {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && alarmManager.canScheduleExactAlarms()) {
-                alarmManager.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerAt, pi)
+            if (hasLocationRule || hasWifiRule) {
+                val triggerAt = System.currentTimeMillis() + (if (hasLocationRule) 45_000L else 2 * 60 * 1000L)
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && alarmManager.canScheduleExactAlarms()) {
+                    alarmManager.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerAt, pi)
+                } else {
+                    alarmManager.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerAt, pi)
+                }
             } else {
-                alarmManager.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerAt, pi)
+                alarmManager.cancel(pi)
             }
         }
     }
