@@ -24,11 +24,8 @@ class ZoneRepository(context: Context) {
     }
 
     fun addOrUpdateRule(rule: SilentZoneRule) {
-        val targetKey = normalizePlaceKey(rule.name)
         val current = getRules().map { existing ->
-            val samePlace = normalizePlaceKey(existing.name) == targetKey
-            val oppositeProfile = existing.profile != rule.profile
-            if (rule.isEnabled && existing.id != rule.id && (samePlace || oppositeProfile)) {
+            if (rule.isEnabled && existing.id != rule.id && existing.isEnabled) {
                 existing.copy(isEnabled = false)
             } else {
                 existing
@@ -42,16 +39,13 @@ class ZoneRepository(context: Context) {
 
     fun toggleRule(id: String, enabled: Boolean): String? {
         val current = getRules()
-        val targetRule = current.find { it.id == id } ?: return null
-        val targetKey = normalizePlaceKey(targetRule.name)
+        if (current.none { it.id == id }) return null
         val disabledNames = mutableListOf<String>()
 
         val updated = current.map { rule ->
-            val samePlace = normalizePlaceKey(rule.name) == targetKey
-            val oppositeProfile = rule.profile != targetRule.profile
             when {
                 rule.id == id -> rule.copy(isEnabled = enabled)
-                enabled && rule.isEnabled && (samePlace || oppositeProfile) -> {
+                enabled && rule.isEnabled -> {
                     val modeLabel = if (rule.profile == SilenceProfile.VIBRATE_ONLY) "Vibrate" else "Silent"
                     disabledNames.add("${rule.name} ($modeLabel)")
                     rule.copy(isEnabled = false)
