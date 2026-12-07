@@ -500,20 +500,14 @@ object ZoneEvaluatorEngine {
 
             when (profile) {
                 SilenceProfile.TOTAL_SILENT -> {
-                    // Turn off any active SilentZone AutomaticZenRule so ColorOS/Realme does not
-                    // override the Quick Settings bell tile with DND + red Ring icon.
+                    // Turn off any legacy SilentZone AutomaticZenRule so ColorOS/Realme shows
+                    // the real slashed Silent bell instead of DND + red Ring icon.
                     setOsOwnedDndState(context, notifManager, false, zoneName)
 
                     fun applySlashedSilent() {
                         runCatching {
                             if (audioManager.ringerMode != AudioManager.RINGER_MODE_SILENT) {
-                                audioManager.setStreamVolume(AudioManager.STREAM_RING, 0, 0)
-                                audioManager.setStreamVolume(AudioManager.STREAM_NOTIFICATION, 0, 0)
                                 audioManager.ringerMode = AudioManager.RINGER_MODE_SILENT
-                                if (audioManager.ringerMode != AudioManager.RINGER_MODE_SILENT) {
-                                    audioManager.ringerMode = AudioManager.RINGER_MODE_VIBRATE
-                                    audioManager.ringerMode = AudioManager.RINGER_MODE_SILENT
-                                }
                             }
                         }
                     }
